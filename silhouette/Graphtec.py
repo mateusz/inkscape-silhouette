@@ -462,6 +462,7 @@ class SilhouetteCameo:
     self.commands = cmdfile
     self.inc_queries = inc_queries
     self.dry_run = dry_run
+    self.regmarks_found = False
     self.progress_cb = progress_cb
     dev = None
     self.margins_printed = None
@@ -1068,7 +1069,7 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       right = _mm_2_SU(self.hardware['width_mm'] if 'width_mm' in self.hardware else mediawidth)
       self.set_boundary(0, 0, bottom, right)
 
-  def setup(self, media=132, speed=None, pressure=None, toolholder=None, pen=None, cuttingmat=None, sharpencorners=False, sharpencorners_start=0.1, sharpencorners_end=0.1, autoblade=False, depth=None, sw_clipping=True, clip_fuzz=0.05, trackenhancing=False, bladediameter=0.9, landscape=False, leftaligned=None, mediawidth=210.0, mediaheight=297.0, skip_init=False):
+  def setup(self, media=132, speed=None, pressure=None, toolholder=None, pen=None, cuttingmat=None, sharpencorners=False, sharpencorners_start=0.1, sharpencorners_end=0.1, autoblade=False, depth=None, sw_clipping=True, clip_fuzz=0.05, trackenhancing=False, bladediameter=0.9, landscape=False, leftaligned=None, mediawidth=210.0, mediaheight=297.0, skip_init=False, registration=None):
     """Setup the Silhouette Device
 
     Parameters
@@ -1114,6 +1115,10 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
             Defaults to 297.0.
         skip_init : bool, optional
             Defaults to False.
+        registration : dict, optional
+            search_regmarks() arguments. The CAMEO 4 only finds the marks when
+            the search comes before the tool and cutting area setup, so for it
+            the search runs here. Defaults to None.
     """
 
 
@@ -1123,7 +1128,13 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     if not skip_init:
       self.initialize()
 
-      self.set_cutting_mat(cuttingmat, mediawidth, mediaheight)
+      if registration and self.product_id() in PRODUCT_LINE_CAMEO4:
+        self.search_regmarks(studio_order=True, **registration)
+
+      # Studio sends no mat or FN0 reset after a successful search; plot()
+      # limits the cutting area to the marks.
+      if not self.regmarks_found:
+        self.set_cutting_mat(cuttingmat, mediawidth, mediaheight)
 
     if media is not None:
       if media < 100 or media > 300: media = 300
@@ -1481,6 +1492,52 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
     return plotcmds
 
 
+  def search_regmarks(self, regsearch, quadregmarks, regwidth, reglength, regoriginx, regoriginy, studio_order=False):
+    """Send the registration mark search and wait for the cutter to finish it.
+
+    With studio_order the sequence matches what Silhouette Studio sends to a
+    CAMEO 4: TG1 FN0 first, and TB99 after the search. The CAMEO 4 needs the
+    search before any tool or cutting area setup; setup() runs it then.
+    """
+    if not 'quadregmarks' in self.hardware or self.hardware['quadregmarks'] == False:
+      quadregmarks = False
+    if studio_order:
+      self.send_command("TG1")
+      self.send_command("FN0")
+    self.send_command("TB50,0") #only with registration (it was TB50,1), landscape mode
+    self.send_command("TB99")
+    self.send_command("TB52,2")     #type of regmarks: 0='Original,SD', 2='Cameo,Portrait'
+    self.send_command("TB51,400")   # length of regmarks
+    self.send_command("TB53,10")    # width of regmarks
+    self.send_command("TB55,1")
+
+    if regsearch:
+      # automatic regmark test
+      # add a search range of 10mm
+      if quadregmarks:
+        self.send_command(self.automatic_quad_regmark_test_mm_cmd(reglength, regwidth, max(regoriginy - 10, 0), max(regoriginx - 10, 0)))
+      else:
+        self.send_command(self.automatic_regmark_test_mm_cmd(reglength, regwidth, max(regoriginy - 10, 0), max(regoriginx - 10, 0)))
+    else:
+      # manual regmark
+      self.send_command(self.manual_regmark_mm_cmd(reglength, regwidth))
+    if studio_order:
+      self.send_command("TB99")
+
+    # A dry run does not send the search to a connected cutter, so there is
+    # no reply to wait for.
+    if self.dry_run and self.transport is not None:
+      self.regmarks_found = True
+      return
+
+    resp = self.read(timeout=40000) ## Allow 40s for reply...
+    while studio_order and resp.strip(b" \x03") == b"1":
+      # The CAMEO 4 reports busy until the search finishes.
+      resp = self.read(timeout=40000)
+    if resp != b"    0\x03":
+      raise ValueError("Couldn't find registration marks. %s" % str(resp))
+    self.regmarks_found = True
+
   def plot(self, mediawidth=210.0, mediaheight=297.0, margintop=None,
            marginleft=None, pathlist=None, offset=None, bboxonly=False,
            end_paper_offset=0, endposition='below', regmark=False, regsearch=False,
@@ -1558,43 +1615,8 @@ Alternatively, you can add yourself to group 'lp' and logout/login.""" % (self.h
       height = reglength
       width = regwidth
 
-    if regmark and not skip_init:
-      self.send_command("TB50,0") #only with registration (it was TB50,1), landscape mode
-      self.send_command("TB99")
-      self.send_command("TB52,2")     #type of regmarks: 0='Original,SD', 2='Cameo,Portrait'
-      self.send_command("TB51,400")   # length of regmarks
-      self.send_command("TB53,10")    # width of regmarks
-      self.send_command("TB55,1")
-
-      if regsearch:
-        # automatic regmark test
-        # add a search range of 10mm
-        if quadregmarks:
-          self.send_command(self.automatic_quad_regmark_test_mm_cmd(reglength, regwidth, max(regoriginy - 10, 0), max(regoriginx - 10, 0)))
-        else:
-          self.send_command(self.automatic_regmark_test_mm_cmd(reglength, regwidth, max(regoriginy - 10, 0), max(regoriginx - 10, 0)))
-      else:
-        # manual regmark
-        self.send_command(self.manual_regmark_mm_cmd(reglength, regwidth))
-
-      #while True:
-      #  s.write("\1b\05") #request status
-      #  resp = s.read(timeout=1000)
-      #  if resp != "    1\x03":
-      #    break;
-
-      resp = self.read(timeout=40000) ## Allow 20s for reply...
-      if resp != b"    0\x03":
-        raise ValueError("Couldn't find registration marks. %s" % str(resp))
-
-      ## Looks like if the reg marks work it gets 3 messages back (if it fails it times out because it only gets the first message)
-      #resp = s.read(timeout=40000) ## Allow 20s for reply...
-      #if resp != "    0\x03":
-        #raise ValueError("Couldn't find registration marks. (2)(%s)" % str(resp))
-
-      #resp = s.read(timeout=40000) ## Allow 20s for reply...
-      #if resp != "    1\x03":
-        #raise ValueError("Couldn't find registration marks. (3)")
+    if regmark and not skip_init and not self.regmarks_found:
+      self.search_regmarks(regsearch, quadregmarks, regwidth, reglength, regoriginx, regoriginy)
 
 
     # // I think this is the feed command. Sometimes it is 5588 - maybe a maximum?

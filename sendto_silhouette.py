@@ -1235,7 +1235,15 @@ class SendtoSilhouette(EffectExtension):
                 bladediameter=self.options.bladediameter,
                 pressure=self.options.pressure,
                 speed=self.options.speed,
-                skip_init=self.options.skip_init)
+                skip_init=self.options.skip_init,
+                registration=dict(
+                    regsearch=self.options.regsearch,
+                    quadregmarks=self.options.quadregmarks,
+                    regwidth=self.reg_width,
+                    reglength=self.reg_length,
+                    regoriginx=self.reg_origin_X,
+                    regoriginy=self.reg_origin_Y,
+                ) if self.options.regmark else None)
 
         if self.options.autocrop:
             # this takes much longer, if we have a complext drawing
